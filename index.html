@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SonicVoice AI - Text to Speech</title>
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;
+ font-family:Arial,sans-serif;
+ background:#0b1020;
+ color:white;
+}
+header{
+ padding:20px;
+ display:flex;
+ justify-content:space-between;
+ align-items:center;
+ background:#111a30;
+}
+.logo{font-size:23px;font-weight:bold;color:#65d6ff}
+button{
+ border:0;padding:12px 18px;border-radius:9px;
+ background:#16b8e5;color:#06111d;font-weight:bold;
+}
+.hero{text-align:center;padding:45px 18px}
+.hero h1{font-size:34px}
+.hero p{color:#b7c4d9}
+.box{
+ background:#17223a;
+ max-width:650px;
+ margin:20px auto;
+ padding:22px;
+ border-radius:15px;
+}
+textarea{
+ width:100%;height:140px;padding:15px;
+ border-radius:10px;border:1px solid #52617a;
+ background:#0b1020;color:white;font-size:16px;
+}
+select{
+ padding:12px;width:100%;margin:10px 0;
+ border-radius:8px;background:#0b1020;color:white;
+}
+.full{width:100%;margin-top:12px}
+.plans{display:flex;flex-wrap:wrap;gap:15px}
+.plan{flex:1;min-width:180px;background:#17223a;padding:20px;border-radius:12px}
+.price{font-size:27px;color:#65d6ff;font-weight:bold}
+footer{text-align:center;padding:25px;color:#aab5c8}
+</style>
+</head>
+<body>
+
+<header>
+<div class="logo">🎙 SonicVoice AI</div>
+<button onclick="alert('Login system coming soon')">Login / Register</button>
+</header>
+
+<section class="hero">
+<h1>Turn Your Text Into AI Voice</h1>
+<p>अपना टेक्स्ट लिखें और AI की मदद से आवाज़ बनाएँ।</p>
+</section>
+
+<div class="box">
+<h2>AI Voice Generator</h2>
+
+<textarea id="text" placeholder="यहाँ अपना टेक्स्ट लिखें..."></textarea>
+
+<p id="count">0 characters</p>
+
+<label>Select Language</label>
+<select>
+<option>Hindi</option>
+<option>English</option>
+</select>
+
+<label>Select Voice</label>
+<select>
+<option>Male Voice</option>
+<option>Female Voice</option>
+</select>
+
+<label>Voice Speed</label>
+<select>
+<option>Normal</option>
+<option>Slow</option>
+<option>Fast</option>
+</select>
+
+<button class="full" onclick="alert('Voice generation will be activated after API setup and login system.')">
+Generate Voice
+</button>
+</div>
+
+<section class="hero">
+<h1>Our Pricing Plans</h1>
+<div class="plans">
+<div class="plan">
+<h2>Free</h2>
+<div class="price">₹0</div>
+<p>3 minutes daily</p>
+<p>10 days validity</p>
+</div>
+
+<div class="plan">
+<h2>Monthly</h2>
+<div class="price">₹400</div>
+<p>30 days validity</p>
+<p>Premium voices</p>
+</div>
+
+<div class="plan">
+<h2>2 Months</h2>
+<div class="price">₹600</div>
+<p>60 days validity</p>
+<p>Premium voices</p>
+</div>
+</div>
+</section>
+
+<footer>
+<p>About Us | Contact Us | Privacy Policy | Terms & Conditions</p>
+<p>© 2026 SonicVoice AI</p>
+</footer>
+
+<script>
+document.getElementById("text").addEventListener("input",function(){
+ document.getElementById("count").innerText=this.value.length+" characters";
+});
+</script>
+
+</body>
+</html>

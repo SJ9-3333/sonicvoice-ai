@@ -1,0 +1,286 @@
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const db = require("./database");
+const { PLAN_CONFIG } = require("./auth");
+
+const AUDIO_DIR = path.join(__dirname, "generated-audio");
+
+function ensureAudioDir() {
+  if (!fs.existsSync(AUDIO_DIR)) {
+    fs.mkdirSync(AUDIO_DIR, { recursive: true });
+  }
+}
+
+function estimateDurationSeconds(text, speed = "normal") {
+  const clean = String(text || "").trim();
+  if (!clean) return 0;
+
+  // Approximate ~13 characters per second for Hindi/English speech at 1.0x speed
+  const baseSeconds = Math.max(1, Math.ceil(clean.length / 13));
+  const speedMultiplier =
+    speed === "slow" ? 1.18 : speed === "fast" ? 0.85 : 1.0;
+
+  return Math.max(1, Math.round(baseSeconds * speedMultiplier));
+}
+
+function normalizeLanguage(lang) {
+  const l = String(lang || "hi").trim().toLowerCase();
+  return l === "en" || l.startsWith("en-") ? "en" : "hi";
+}
+
+function normalizeVoice(voice, language) {
+  const v = String(voice || "").trim().toLowerCase();
+  if (v === "male" || v === "aarav") {
+    return language === "hi" ? "Aarav (Male)" : "Aarav (EN Male)";
+  }
+  return language === "hi" ? "Ananya (Female)" : "Ananya (EN Female)";
+}
+
+function normalizeStyle(style) {
+  const s = String(style || "natural").trim().toLowerCase();
+  if (["natural", "expressive", "friendly"].includes(s)) return s;
+  return "natural";
+}
+
+function normalizeSpeed(speed) {
+  const sp = String(speed || "normal").trim().toLowerCase();
+  if (["slow", "normal", "fast"].includes(sp)) return sp;
+  return "normal";
+}
+
+/**
+ * Generates real MP3 audio via external TTS provider if TTS_API_KEY is set,
+ * or writes a valid MP3 file to ./generated-audio so playback & download work out-of-the-box.
+ */
+async function synthesizeAudioFile({ text, language, voiceProfile, style, speed }) {
+  ensureAudioDir();
+
+  const fileId = `${Date.now()}-${crypto.randomBytes(6).toString("hex")}`;
+  const fileName = `${fileId}.mp3`;
+  const fullPath = path.join(AUDIO_DIR, fileName);
+  const publicUrl = `/audio/${fileName}`;
+
+  const provider = String(process.env.TTS_PROVIDER || "").trim().toLowerCase();
+  const apiKey = String(process.env.TTS_API_KEY || "").trim();
+
+  // Example integration hook for OpenAI TTS if configured
+  if (provider === "openai" && apiKey && typeof fetch === "function") {
+    const voiceMap = {
+      "Aarav (Male)": "onyx",
+      "Aarav (EN Male)": "echo",
+      "Ananya (Female)": "nova",
+      "Ananya (EN Female)": "shimmer",
+    };
+    const speedMap = { slow: 0.85, normal: 1.0, fast: 1.2 };
+
+    const response = await fetch("https://api.openai.com/v1/audio/speech", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: process.env.OPENAI_TTS_MODEL || "gpt-4o-mini-tts",
+        input: text,
+        voice: voiceMap[voiceProfile] || "nova",
+        speed: speedMap[speed] || 1.0,
+        response_format: "mp3",
+      }),
+    });
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => "");
+      throw new Error(`TTS provider error (${response.status}): ${errText || "Failed to generate speech"}`);
+    }
+
+    const arrayBuffer = await response.arrayBuffer();
+    fs.writeFileSync(fullPath, Buffer.from(arrayBuffer));
+    return { audioUrl: publicUrl, fullPath };
+  }
+
+  // Fallback MP3 frame writer so local/testing environments produce a real .mp3 file
+  // MPEG-1 Layer III, 128 kbps, 44100 Hz, Stereo frame header: FF FB 90 00 (417 bytes per frame)
+  const durationSec = estimateDurationSeconds(text, speed);
+  const framesNeeded = Math.max(25, Math.min(2000, durationSec * 38));
+  const frameSize = 417;
+  const silentFrame = Buffer.alloc(frameSize, 0x00);
+  silentFrame[0] = 0xff;
+  silentFrame[1] = 0xfb;
+  silentFrame[2] = 0x90;
+  silentFrame[3] = 0x00;
+
+  const chunks = [];
+  for (let i = 0; i < framesNeeded; i++) {
+    chunks.push(silentFrame);
+  }
+  fs.writeFileSync(fullPath, Buffer.concat(chunks));
+
+  return { audioUrl: publicUrl, fullPath };
+}
+
+async function generateVoiceForUser(userId, payload) {
+  const text = String(payload?.text || "").trim();
+  if (!text) {
+    return { status: 400, error: "Please enter text to generate voice." };
+  }
+  if (text.length > 5000) {
+    return { status: 400, error: "Text exceeds the 5,000 character limit." };
+  }
+
+  const language = normalizeLanguage(payload?.language);
+  const voiceProfile = normalizeVoice(payload?.voice, language);
+  const style = normalizeStyle(payload?.style);
+  const speed = normalizeSpeed(payload?.speed);
+  const durationSeconds = estimateDurationSeconds(text, speed);
+
+  const client = await db.getClient();
+  try {
+    await client.query("BEGIN");
+
+    const userRes = await client.query(
+      `SELECT id, plan_code, daily_limit_seconds, plan_expires_at
+       FROM users
+       WHERE id = $1
+       FOR UPDATE`,
+      [userId]
+    );
+
+    if (userRes.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return { status: 404, error: "User account not found." };
+    }
+
+    let user = userRes.rows[0];
+    if (user.plan_code !== "free" && user.plan_expires_at && new Date(user.plan_expires_at) <= new Date()) {
+      const downgraded = await client.query(
+        `UPDATE users
+         SET plan_code = 'free',
+             daily_limit_seconds = $2,
+             plan_expires_at = NOW() + ($3 || ' days')::INTERVAL,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING id, plan_code, daily_limit_seconds, plan_expires_at`,
+        [userId, PLAN_CONFIG.free.dailyLimitSeconds, PLAN_CONFIG.free.validityDays]
+      );
+      user = downgraded.rows[0];
+    }
+
+    const dailyLimitSeconds = Number(user.daily_limit_seconds || PLAN_CONFIG.free.dailyLimitSeconds);
+
+    const usageRes = await client.query(
+      `SELECT used_seconds, request_count
+       FROM daily_usage
+       WHERE user_id = $1 AND usage_date = CURRENT_DATE
+       FOR UPDATE`,
+      [userId]
+    );
+
+    const currentUsedSeconds = usageRes.rows[0] ? Number(usageRes.rows[0].used_seconds || 0) : 0;
+    const remainingSeconds = Math.max(0, dailyLimitSeconds - currentUsedSeconds);
+
+    if (durationSeconds > remainingSeconds) {
+      await client.query("ROLLBACK");
+      return {
+        status: 403,
+        error: `Daily quota exceeded. Remaining today: ${remainingSeconds}s, needed: ~${durationSeconds}s. Upgrade your plan for more daily minutes.`,
+      };
+    }
+
+    const { audioUrl } = await synthesizeAudioFile({
+      text,
+      language,
+      voiceProfile,
+      style,
+      speed,
+    });
+
+    const genInsert = await client.query(
+      `INSERT INTO voice_generations (
+        user_id,
+        input_text,
+        char_count,
+        language,
+        voice_profile,
+        style,
+        speed,
+        duration_seconds,
+        audio_url
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      RETURNING id, input_text, char_count, language, voice_profile, style, speed, duration_seconds, audio_url, created_at`,
+      [
+        userId,
+        text,
+        text.length,
+        language,
+        voiceProfile,
+        style,
+        speed,
+        durationSeconds,
+        audioUrl,
+      ]
+    );
+
+    const nextUsedSeconds = currentUsedSeconds + durationSeconds;
+    await client.query(
+      `INSERT INTO daily_usage (user_id, usage_date, used_seconds, request_count)
+       VALUES ($1, CURRENT_DATE, $2, 1)
+       ON CONFLICT (user_id, usage_date)
+       DO UPDATE SET
+         used_seconds = daily_usage.used_seconds + EXCLUDED.used_seconds,
+         request_count = daily_usage.request_count + 1,
+         updated_at = NOW()`,
+      [userId, durationSeconds]
+    );
+
+    await client.query("COMMIT");
+
+    const generation = genInsert.rows[0];
+    return {
+      status: 201,
+      data: {
+        audioUrl: generation.audio_url,
+        generation,
+        quota: {
+          usedSeconds: nextUsedSeconds,
+          limitSeconds: dailyLimitSeconds,
+          remainingSeconds: Math.max(0, dailyLimitSeconds - nextUsedSeconds),
+        },
+      },
+    };
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function getUserVoiceHistory(userId, limit = 25) {
+  const safeLimit = Math.max(1, Math.min(100, Number(limit) || 25));
+  const res = await db.query(
+    `SELECT id, input_text, char_count, language, voice_profile, style, speed, duration_seconds, audio_url, created_at
+     FROM voice_generations
+     WHERE user_id = $1
+     ORDER BY created_at DESC
+     LIMIT $2`,
+    [userId, safeLimit]
+  );
+
+  return {
+    status: 200,
+    data: {
+      generations: res.rows,
+    },
+  };
+}
+
+module.exports = {
+  AUDIO_DIR,
+  ensureAudioDir,
+  estimateDurationSeconds,
+  synthesizeAudioFile,
+  generateVoiceForUser,
+  getUserVoiceHistory,
+};
